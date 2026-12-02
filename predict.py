@@ -32,10 +32,11 @@ warnings.filterwarnings("ignore")
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LO, HI = 0.1, 140.7                 # label range (hours are capped at 140.7)
-USE_CATBOOST = True             # optional extra model, only used if installed and it passes the check
+USE_CATBOOST = False                # disabled: it did not improve validation
 CATBOOST_WEIGHT = 0.25
+SPECIALIST_ALPHA = 0.20
+SPECIALIST_THRESHOLD = 30.0
 TIME_BUDGET_S = 330                 # optional work is skipped after this many seconds
-
 
 # blend weights (fitted with non-negative least squares on out-of-fold predictions, 5-fold x 2 repeats)
 WEIGHTS = {"hgb": 0.45, "extra_trees": 0.25, "svr": 0.12, "mlp": 0.08, "hgb_bins": 0.05, "ridge": 0.05}
@@ -243,6 +244,32 @@ def rmse(p, y):
     return float(np.sqrt(np.mean((np.clip(p, np.log1p(LO), np.log1p(HI)) - y) ** 2)))
 
 
+def specialist_blend(A, B, y, base_pred):
+    """Conservative high-hour expert, gated by a classifier trained within this fold."""
+    high = np.expm1(y) >= SPECIALIST_THRESHOLD
+    if int(high.sum()) < 80:
+        return base_pred
+
+    TA, TB, mask = tree_frames(A, B)
+    gate = make_hgb(
+        HistGradientBoostingClassifier, mask, TA.columns, 42, mono=False,
+        learning_rate=0.04, max_iter=180, max_leaf_nodes=15,
+        min_samples_leaf=35, l2_regularization=3.0, max_features=0.7
+    )
+    gate.fit(TA, high.astype(int))
+    p_high = gate.predict_proba(TB)[:, 1]
+
+    expert = make_hgb(
+        HistGradientBoostingRegressor, mask, TA.columns, 42, mono=False,
+        learning_rate=0.035, max_iter=180, max_leaf_nodes=15,
+        min_samples_leaf=8, l2_regularization=3.0, max_features=0.8
+    )
+    expert.fit(TA.loc[high], y[high])
+    high_pred = expert.predict(TB)
+
+    return base_pred + SPECIALIST_ALPHA * p_high * (high_pred - base_pred)
+
+
 # ----------------------------------------------------------------------------- optional CatBoost
 def cb_frame(X):
     X = X.copy()
@@ -318,6 +345,7 @@ def fit_predict(train, test, t0, verbose=True, return_parts=False):
         blend = np.column_stack([parts[n] for n in parts]) @ (w / w.sum())
     else:
         blend = np.full(len(B), np.median(y))
+    blend = specialist_blend(A, B, y, blend)
     cb = catboost_predict(A, B, y, t0, verbose)
     if cb is not None:
         parts["catboost"] = cb
@@ -348,25 +376,51 @@ def main():
 
 
 def cross_validate(k=5, seed=42):
-    from sklearn.model_selection import KFold
+    from sklearn.model_selection import StratifiedKFold
+
     t0 = time.time()
     train = pd.read_csv(find("train.csv"), dtype={"project_id": str})
     y = np.log1p(np.clip(train["hours_spent"].values, LO, HI))
-    oof, oof_cb, oof_parts = np.zeros(len(y)), np.zeros(len(y)), {}
-    for i, (tr, va) in enumerate(KFold(k, shuffle=True, random_state=seed).split(train)):
-        a, b = train.iloc[tr].reset_index(drop=True), train.iloc[va].drop(columns=LABELS).reset_index(drop=True)
-        blend, blend_cb, parts = fit_predict(a, b, time.time(), verbose=False, return_parts=True)
-        oof[va], oof_cb[va] = blend, blend_cb
-        for n, p in parts.items():
-            oof_parts.setdefault(n, np.full(len(y), np.nan))[va] = p
-        print(f"fold {i + 1}/{k}: blend RMSLE {rmse(blend, y[va]):.4f}", flush=True)
-    for n, p in oof_parts.items():
-        m = np.isfinite(p)
-        print(f"  {n:12s} RMSLE {rmse(p[m], y[m]):.4f}")
-    print(f"BLEND RMSLE {rmse(oof, y):.4f}")
-    if "catboost" in oof_parts:
-        print(f"BLEND + CatBoost RMSLE {rmse(oof_cb, y):.4f}")
-    print(f"same-guess-for-everyone baseline {rmse(np.full(len(y), y.mean()), y):.4f}   ({time.time() - t0:.0f}s)")
+    strata = train["hours_bucket"].fillna("missing").astype(str)
+    splitter = StratifiedKFold(n_splits=k, shuffle=True, random_state=seed)
+
+    oof = np.full(len(y), np.nan)
+    oof_parts = {}
+
+    for i, (tr, va) in enumerate(splitter.split(train, strata), 1):
+        a = train.iloc[tr].reset_index(drop=True)
+        b = train.iloc[va].drop(columns=LABELS).reset_index(drop=True)
+        blend, _, parts = fit_predict(a, b, time.time(), verbose=False, return_parts=True)
+        oof[va] = blend
+        for name, pred in parts.items():
+            oof_parts.setdefault(name, np.full(len(y), np.nan))[va] = pred
+        print(f"Fold {i}/{k}: RMSLE {rmse(blend, y[va]):.4f}", flush=True)
+
+    print("\nMODEL RESULTS")
+    for name, pred in oof_parts.items():
+        valid = np.isfinite(pred)
+        print(f"{name:12s} {rmse(pred[valid], y[valid]):.4f}")
+    print(f"\nSTRATIFIED CV: {rmse(oof, y):.4f}")
+
+    print("\nERROR BY TARGET BUCKET")
+    for bucket in train["hours_bucket"].dropna().unique():
+        mask = train["hours_bucket"].values == bucket
+        print(f"{bucket:8s} n={mask.sum():4d} RMSLE={rmse(oof[mask], y[mask]):.4f}")
+
+    print("\nPREDICTION BIAS BY BUCKET")
+    actual_hours = np.expm1(y)
+    predicted_hours = np.expm1(oof)
+    for bucket in train["hours_bucket"].dropna().unique():
+        mask = train["hours_bucket"].values == bucket
+        actual, predicted = actual_hours[mask], predicted_hours[mask]
+        print(
+            f"{bucket:8s} actual_mean={actual.mean():8.2f} "
+            f"pred_mean={predicted.mean():8.2f} "
+            f"actual_median={np.median(actual):8.2f} "
+            f"pred_median={np.median(predicted):8.2f} "
+            f"bias={np.mean(predicted - actual):8.2f}"
+        )
+    print(f"\nRuntime: {time.time() - t0:.0f}s")
 
 
 if __name__ == "__main__":
