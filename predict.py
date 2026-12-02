@@ -17,6 +17,8 @@ drop_cols = [
 X_train = train.drop(columns=drop_cols)
 X_test = test.drop(columns=["project_id"])
 
+X_test = X_test.reindex(columns=X_train.columns)
+
 cat_cols = X_train.select_dtypes(
     include=["object", "bool"]
 ).columns.tolist()
