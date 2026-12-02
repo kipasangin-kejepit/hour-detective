@@ -32,9 +32,10 @@ warnings.filterwarnings("ignore")
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LO, HI = 0.1, 140.7                 # label range (hours are capped at 140.7)
-USE_CATBOOST = True                 # optional extra model, only used if installed and it passes the check
+USE_CATBOOST = False               # optional extra model, only used if installed and it passes the check
 CATBOOST_WEIGHT = 0.25
 TIME_BUDGET_S = 330                 # optional work is skipped after this many seconds
+
 
 # blend weights (fitted with non-negative least squares on out-of-fold predictions, 5-fold x 2 repeats)
 WEIGHTS = {"hgb": 0.45, "extra_trees": 0.25, "svr": 0.12, "mlp": 0.08, "hgb_bins": 0.05, "ridge": 0.05}

@@ -1,46 +1,47 @@
 # Hour Detective
 
-A machine learning regression project for predicting reviewer-approved project hours in Hack Club's Hour Detective competition.
+Predicting how many hours a Hack Club project actually took, using project metadata and development activity.
 
-## Approach
+## Model
 
-This project uses a CatBoost regression model trained on project metadata and other extracted features.
+A six-model ensemble trained on `log(1 + hours_spent)` to optimize RMSLE.
 
-- Predicts `hours_spent` using log-transformed targets (`log1p`).
-- Handles missing categorical values using a dedicated placeholder.
-- Excludes identifiers and target-derived columns from model features.
-- Converts predictions back to the original scale using `expm1`.
-- Clips predictions to the allowed range of 0–140.7 hours.
+| Model | Cross-validation RMSLE |
+|---|---:|
+| HistGradientBoostingRegressor | 0.6601 |
+| HistGradientBoostingClassifier | 0.6656 |
+| ExtraTreesRegressor | 0.6747 |
+| MLPRegressor | 0.6756 |
+| SVR | 0.6790 |
+| RidgeCV | 0.6906 |
+| **Ensemble** | **0.6559** |
 
-## Requirements
+5-fold shuffled cross-validation, random seed 42.
 
-- Python 3.10+
-- pandas
-- numpy
-- catboost
+CatBoost was tested as an additional model but excluded from the final configuration because it did not improve the ensemble's cross-validation score.
 
-Install dependencies:
+## Feature Engineering
+
+The pipeline uses project activity, repository structure, code volume, dependencies, documentation, assets, and website metadata.
+
+Additional engineered features capture development intensity, commit activity, code growth, repository complexity, and project characteristics.
+
+## Run
 
 ```bash
-pip install pandas numpy catboost
+python predict.py
 ```
 
-## Running the model
+For local cross-validation:
 
-The script expects `train.csv` and `test.csv` in the project directory.
+```bash
+python predict.py --cv
+```
 
-Install dependencies:
+## Evaluation
 
-    pip install pandas numpy catboost
+Metric: Root Mean Squared Logarithmic Error (RMSLE).
 
-Run:
+Lower is better.
 
-    python predict.py
-
-The script writes predictions to `predictions.csv`.
-
-## Validation
-
-The model was evaluated using 5-fold cross-validation with RMSLE as the evaluation metric.
-
-Reported overall RMSLE: **0.66601**.
+**Best local CV RMSLE: 0.6559.**
