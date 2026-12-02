@@ -43,14 +43,22 @@ model.fit(
     cat_features=cat_cols,
 )
 
-predictions = np.expm1(model.predict(X_test)).clip(0, 140.7)
-predictions = np.clip(predictions, 0, 140.7)
+predictions = np.clip(
+    np.expm1(model.predict(X_test)), 
+    0, 
+    140.7
+)
+
+assert len(predictions) == len(test)
+assert np.isfinite(predictions).all()
+assert (predictions >= 0).all()
+assert (predictions <= 140.7).all()
 
 output = pd.DataFrame({
     "project_id": test["project_id"],
     "hours_spent": predictions
 })
 
-output.to_csv("submission.csv", index=False)
+output.to_csv("predictions.csv", index=False)
 
 print("Predictions saved:", len(output))
